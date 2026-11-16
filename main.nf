@@ -71,6 +71,7 @@ workflow FOLDFLOW_PIPELINE {
     )
     
     emit:
+    summary_csv          = FOLDFLOW.out.summary_csv
     design_structures    = FOLDFLOW.out.design_structures
     design_fixed_regions = FOLDFLOW.out.design_fixed_regions
     mpnn_sequences       = FOLDFLOW.out.mpnn_sequences

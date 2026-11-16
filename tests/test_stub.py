@@ -134,6 +134,50 @@ def main(argv=None):
     else:
         rep.add(OK, "alphafold models", f"{len(af2_models)}")
 
+    # --- run summary CSV ----------------------------------------------------------
+    # One row per prediction, each naming its ancestry and pointing at the products
+    # that produced it. A row whose paths do not resolve is worse than no row.
+    summary = root / f"{root.name}_summary.csv"
+    if not summary.is_file():
+        rep.add(FAIL, "summary csv", f"missing: {summary}")
+    else:
+        import csv
+        with open(summary, newline="") as handle:
+            srows = list(csv.DictReader(handle))
+        check_count(rep, "summary rows", len(srows), predictions)
+
+        predictors = {r["predictor"] for r in srows}
+        rep.add(OK if predictors == set(PREDICTORS) else FAIL, "summary predictors",
+                ", ".join(sorted(predictors)) or "none")
+
+        # Ancestry must be filled in on every row, or the lineage cannot be followed.
+        ancestry = ("backbone_tool", "backbone_index", "sequence_tool", "sequence_index")
+        blank = [r["prediction_id"] for r in srows if not all(r[c] for c in ancestry)]
+        rep.add(OK if not blank else FAIL, "summary ancestry",
+                "every row traced" if not blank else f"{len(blank)} row(s) incomplete")
+
+        # Each prediction appears exactly once.
+        ids = [r["prediction_id"] for r in srows]
+        rep.add(OK if len(set(ids)) == len(ids) else FAIL, "summary unique rows",
+                f"{len(set(ids))} unique of {len(ids)}")
+
+        # The product columns must point at files that are really there. They are
+        # written relative to the launch directory (outdir is usually relative), which
+        # is two levels above <outdir>/<prefix>.
+        launch_dir = root.parent.parent
+        missing = []
+        for r in srows:
+            for col in ("backbone_pdb", "sequence_fasta", "predicted_structure"):
+                if not r[col]:
+                    continue
+                candidate = Path(r[col])
+                if not candidate.is_absolute():
+                    candidate = launch_dir / candidate
+                if not candidate.exists():
+                    missing.append(f"{r['prediction_id']}:{col}")
+        rep.add(OK if not missing else FAIL, "summary product paths",
+                "all resolve" if not missing else f"{len(missing)} broken, e.g. {missing[0]}")
+
     # --- totals -------------------------------------------------------------------
     rep.add(OK, "expected fan-out",
             f"{args.designs} designs -> {backbones} backbones -> {sequences} sequences "

@@ -10,6 +10,7 @@ include { PROTEINMPNN  } from '../modules/local/proteinmpnn/main'
 include { LIGANDMPNN   } from '../modules/local/ligandmpnn/main'
 include { ALPHAFOLD    } from '../modules/local/alphafold/main'
 include { ALPHAFOLD3   } from '../modules/local/alphafold3/main'
+include { SUMMARISE_PREDICTION } from '../modules/local/summarise/main'
 
 /*
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -80,6 +81,12 @@ workflow FOLDFLOW {
             RFDIFFUSION.out.fixed_regions.mix(BOLTZGEN.out.fixed_regions),
             by: 0
         )
+        // Carry the backbone filename forward so every downstream product can name the
+        // structure it descends from. Stamped after the join: adding it earlier would
+        // make the two sides' meta maps differ and the join would match nothing.
+        .map { meta, pdb, fixed ->
+            tuple(meta + [backbone_file: pdb.name], pdb, fixed)
+        }
 
     // ── SEQUENCE DESIGN STAGE ─────────────────────────────────────────────
     // Every tool receives ch_backbone_input and runs in parallel.
@@ -129,7 +136,42 @@ workflow FOLDFLOW {
         .mix(ALPHAFOLD3.out.scores)
     // ──────────────────────────────────────────────────────────────────────
 
+    // ── RUN SUMMARY ───────────────────────────────────────────────────────
+    // One row per prediction: where it came from, how it scored, and where each
+    // product on the chain is published. Built per prediction rather than in one
+    // collecting task, because AlphaFold 2's filenames collide across sequences and
+    // staging them all into a single task would clash.
+    def ch_summary_input = ALPHAFOLD.out.structures
+            .join(ALPHAFOLD.out.scores)
+            .join(alphafold_input)
+            .map { meta, structures, scores, fasta ->
+                tuple(meta, 'alphafold', structures, scores, fasta)
+            }
+        .mix(
+            ALPHAFOLD3.out.structures
+                .join(ALPHAFOLD3.out.scores)
+                .join(alphafold_input)
+                .map { meta, structures, scores, fasta ->
+                    tuple(meta, 'alphafold3', structures, scores, fasta)
+                }
+        )
+
+    SUMMARISE_PREDICTION(ch_summary_input)
+    ch_versions = ch_versions.mix(SUMMARISE_PREDICTION.out.versions.first())
+
+    def summary_name = params.output_prefix ?: 'design'
+    def ch_summary_csv = SUMMARISE_PREDICTION.out.row
+        .collectFile(
+            name: "${summary_name}_summary.csv",
+            storeDir: "${params.outdir}/${summary_name}",
+            keepHeader: true,
+            skip: 1,
+            sort: true
+        )
+    // ──────────────────────────────────────────────────────────────────────
+
     emit:
+    summary_csv          = ch_summary_csv
     design_structures    = RFDIFFUSION.out.structures.mix(BOLTZGEN.out.structures)
     design_fixed_regions = RFDIFFUSION.out.fixed_regions.mix(BOLTZGEN.out.fixed_regions)
     mpnn_sequences       = ch_sequences

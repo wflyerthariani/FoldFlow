@@ -235,6 +235,49 @@ Model parameters must be requested from Google and are subject to their terms of
 redistributed here. If your weights directory holds both `af3.bin` and `af3.bin.zst`, only the file
 named in `_model_path` is staged, since AlphaFold 3 otherwise prefers the compressed one.
 
+## Run summary
+
+Every run writes `results/<output_prefix>/<output_prefix>_summary.csv` — one row per
+prediction, carrying its ancestry, its scores, and the path to every product on its chain.
+It is built by `SUMMARISE_PREDICTION`, one task per prediction, merged with `collectFile()`.
+
+| Column group | Columns |
+|---|---|
+| Ancestry | `design_id`, `prediction_id`, `backbone_tool`, `backbone_index`, `sequence_tool`, `sequence_index`, `predictor`, `lineage` |
+| Structure scores | `plddt_mean`, `ranking_score`, `top_model`, `ptm`, `iptm`, `fraction_disordered`, `has_clash` |
+| Sequence scores | `mpnn_score`, `mpnn_global_score`, `mpnn_seq_recovery`, `mpnn_confidence`, `mpnn_ligand_confidence`, `sequence_length`, `sequence` |
+| Products | `backbone_pdb`, `sequence_fasta`, `predicted_structure`, `scores_file` |
+
+`plddt_mean` is the one score directly comparable across predictors: it is read from the
+B-factor column, where AlphaFold 2 writes pLDDT natively and AlphaFold 3 writes it via the
+mmCIF `B_iso` field. **`ranking_score` is AlphaFold 3 only** — AlphaFold 2 ranks by mean
+pLDDT on a 0–100 scale while AlphaFold 3's is a composite on 0–1, so putting both in one
+column would make the table unsortable. For AlphaFold 2 rows, `top_model` names the model it
+ranked first and `scores_file` points at the full per-model breakdown.
+
+Sequence-level columns differ by tool: ProteinMPNN reports `mpnn_score`, `mpnn_global_score`
+and `mpnn_seq_recovery`; LigandMPNN reports `mpnn_confidence`, `mpnn_ligand_confidence` and
+`mpnn_seq_recovery`. Blanks mean that tool does not report that metric.
+
+Sort by any score to rank the run:
+
+```bash
+column -s, -t < results/design/design_summary.csv | less -S
+python3 -c "
+import csv
+rows = list(csv.DictReader(open('results/design/design_summary.csv')))
+best = sorted((r for r in rows if r['ranking_score']),
+              key=lambda r: float(r['ranking_score']), reverse=True)
+for r in best[:5]:
+    print(r['ranking_score'], r['prediction_id'], r['predicted_structure'])
+"
+```
+
+> Because AlphaFold 2's filenames omit the sequence-design tool (see *Known issues*), the two
+> AlphaFold 2 rows that differ only by which MPNN produced the sequence point at the **same**
+> `predicted_structure` file — one overwrote the other on publish. Their scores are still
+> distinct and correct. AlphaFold 3 rows are unaffected.
+
 ## Output
 
 ```
@@ -276,7 +319,8 @@ without opening a log.
 │   ├── proteinmpnn/
 │   ├── ligandmpnn/
 │   ├── alphafold/
-│   └── alphafold3/                  # + build_container.sh
+│   ├── alphafold3/                  # + build_container.sh
+│   └── summarise/                   # builds the run summary CSV
 ├── conf/
 │   ├── base.config                  # resources by label
 │   ├── modules.config               # per-process publish paths and resources
@@ -293,6 +337,7 @@ without opening a log.
 │   ├── reformat_fixed_residues.py   # RFdiffusion TRB -> .fixed_regions
 │   ├── split_mpnn_fastas.py         # one sequence per FASTA
 │   ├── fasta_to_af3_json.py         # FASTA -> AlphaFold 3 input JSON
+│   ├── summarise_prediction.py      # one summary row per prediction
 │   └── yaml_to_args.py              # YAML -> CLI flags
 └── tests/
     ├── run_tests.sh                 # entry point for all tiers
@@ -320,6 +365,7 @@ To drop a tool from a run without deleting it, set `ext.when = false` on its `wi
 - **AlphaFold 2 outputs overwrite each other.** Its filenames carry the backbone lineage but not
   the sequence-design tool, so a ProteinMPNN and a LigandMPNN sequence from the same backbone
   publish to the same name. AlphaFold 3's names include the tool, so they stay distinct.
+  This also makes two rows of the run summary point at one file — see *Run summary*.
 - **BoltzGen publishes to `results/boltzgen/`** instead of `results/<output_prefix>/boltzgen/`,
   because of the `withName` collision described under *Executor and resources*. Matching on
   `'.*:BOLTZGEN'` in the executor config fixes it.
